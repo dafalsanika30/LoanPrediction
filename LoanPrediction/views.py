@@ -10,15 +10,19 @@ from django.conf import settings
 from django.core.files.storage import FileSystemStorage
 
 from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
+from sklearn.pipeline import Pipeline
+import optuna
 
 # Define file paths
 RESULTS_FILE = os.path.join(settings.MEDIA_ROOT, "last_model_results.pkl")
 LAST_UPLOADED_FILE = os.path.join(settings.MEDIA_ROOT, "last_uploaded_file.pkl")
 SCALER_PATH = os.path.join(settings.MEDIA_ROOT, "scaler.pkl")
 MODEL_PATH = os.path.join(settings.MEDIA_ROOT, "optimized_loan_model.pkl")
+OPTUNA_TRIALS = 30
 
 # Load previous model
 if os.path.exists(MODEL_PATH):
@@ -38,11 +42,16 @@ def analysis(request):
     accuracy = previous_results.get("accuracy")
     recall = previous_results.get("recall")
     f1_score_val = previous_results.get("f1_score")
+    best_cv_f1 = previous_results.get("best_cv_f1")
+    best_params = previous_results.get("best_params")
 
     context = {
         'accuracy': accuracy * 100 if accuracy is not None else None,
         'recall': recall * 100 if recall is not None else None,
         'f1_score': f1_score_val * 100 if f1_score_val is not None else None,
+        'best_cv_f1': best_cv_f1 * 100 if best_cv_f1 is not None else None,
+        'has_tuning_result': best_cv_f1 is not None,
+        'best_params': best_params,
         'last_accuracy': accuracy * 100 if accuracy is not None else None,
         'last_recall': recall * 100 if recall is not None else None,
         'last_f1_score': f1_score_val * 100 if f1_score_val is not None else None,
@@ -76,30 +85,16 @@ def upload_csv(request):
 
                 joblib.dump(file_path, LAST_UPLOADED_FILE)
 
-                acc, precision, recall, f1, _ = train_model(file_path)
+                save_results(train_model(file_path))
 
-                save_results({
-                    "accuracy": acc,
-                    "precision": precision,
-                    "recall": recall,
-                    "f1_score": f1
-                })
-
-                messages.success(request, "✅ Model trained successfully!")
+                messages.success(request, "✅ Model tuned and trained successfully!")
 
             else:
                 if os.path.exists(LAST_UPLOADED_FILE):
                     file_path = joblib.load(LAST_UPLOADED_FILE)
-                    acc, precision, recall, f1, _ = train_model(file_path)
+                    save_results(train_model(file_path))
 
-                    save_results({
-                        "accuracy": acc,
-                        "precision": precision,
-                        "recall": recall,
-                        "f1_score": f1
-                    })
-
-                    messages.info(request, "📌 Using previously uploaded file for analysis.")
+                    messages.info(request, "📌 Re-tuned the model using the previously uploaded file.")
                 else:
                     messages.error(request, "❌ No previous file found. Please upload a dataset first.")
         else:
@@ -131,34 +126,70 @@ def preprocess_data(file_path):
     return X, y
 
 def train_model(file_path):
-    """ Train a Random Forest model and evaluate performance """
+    """Tune a Random Forest with Optuna, then evaluate it on a held-out test split."""
     X, y = preprocess_data(file_path)
 
-    print("📊 Target Class Distribution:\n", y.value_counts())
+    class_counts = y.value_counts()
+    if len(class_counts) != 2:
+        raise ValueError("The dataset must contain both loan approval classes.")
+    if class_counts.min() < 2:
+        raise ValueError("Each loan approval class must have at least two rows.")
 
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42
+        X, y, test_size=0.2, random_state=42, stratify=y
     )
 
-    scaler = StandardScaler()
-    X_train = scaler.fit_transform(X_train)
-    X_test = scaler.transform(X_test)
+    train_class_counts = y_train.value_counts()
+    if train_class_counts.min() < 2:
+        raise ValueError("Each class needs at least two training rows for cross-validation.")
 
-    model = RandomForestClassifier(
-        n_estimators=150,
-        max_depth=None,
-        min_samples_leaf=1,
-        min_samples_split=5,
-        random_state=0,
-        class_weight='balanced'
+    cv = StratifiedKFold(
+        n_splits=min(5, int(train_class_counts.min())),
+        shuffle=True,
+        random_state=42,
     )
-    model.fit(X_train, y_train)
 
-    y_pred = model.predict(X_test)
-    y_proba = model.predict_proba(X_test)[:, 1]
+    def objective(trial):
+        parameters = {
+            "n_estimators": trial.suggest_int("n_estimators", 100, 400, step=50),
+            "max_depth": trial.suggest_categorical("max_depth", [None, 5, 10, 15, 20, 30]),
+            "min_samples_split": trial.suggest_int("min_samples_split", 2, 20),
+            "min_samples_leaf": trial.suggest_int("min_samples_leaf", 1, 10),
+            "max_features": trial.suggest_float("max_features", 0.3, 1.0),
+            "class_weight": trial.suggest_categorical(
+                "class_weight", [None, "balanced", "balanced_subsample"]
+            ),
+        }
+        estimator = Pipeline([
+            ("scaler", StandardScaler()),
+            ("classifier", RandomForestClassifier(random_state=42, **parameters)),
+        ])
+        scores = cross_val_score(
+            estimator,
+            X_train,
+            y_train,
+            scoring="f1",
+            cv=cv,
+            n_jobs=-1,
+            error_score="raise",
+        )
+        return float(np.mean(scores))
 
-    print(f"🔍 Max predicted probability: {max(y_proba)*100:.2f}%")
-    print(f"🔍 Min predicted probability: {min(y_proba)*100:.2f}%")
+    study = optuna.create_study(
+        direction="maximize",
+        sampler=optuna.samplers.TPESampler(seed=42),
+    )
+    study.optimize(objective, n_trials=OPTUNA_TRIALS)
+
+    best_pipeline = Pipeline([
+        ("scaler", StandardScaler()),
+        ("classifier", RandomForestClassifier(random_state=42, **study.best_params)),
+    ])
+    best_pipeline.fit(X_train, y_train)
+
+    X_test_scaled = best_pipeline.named_steps["scaler"].transform(X_test)
+    model = best_pipeline.named_steps["classifier"]
+    y_pred = model.predict(X_test_scaled)
 
     acc = accuracy_score(y_test, y_pred)
     precision = precision_score(y_test, y_pred, zero_division=1)
@@ -166,9 +197,16 @@ def train_model(file_path):
     f1 = f1_score(y_test, y_pred, zero_division=1)
 
     joblib.dump(model, MODEL_PATH)
-    joblib.dump(scaler, SCALER_PATH)
+    joblib.dump(best_pipeline.named_steps["scaler"], SCALER_PATH)
 
-    return acc, precision, recall, f1, None
+    return {
+        "accuracy": acc,
+        "precision": precision,
+        "recall": recall,
+        "f1_score": f1,
+        "best_cv_f1": study.best_value,
+        "best_params": study.best_params,
+    }
 
 def predict(request):
     """ Handle user input and predict loan eligibility """

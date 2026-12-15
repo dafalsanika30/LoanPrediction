@@ -8,8 +8,8 @@ This project supports dataset upload, model training, analysis, and prediction.
 ## 🚀 Features
 
 - 📂 Upload CSV dataset  
-- 🤖 Train Random Forest ML model  
-- 📈 Display model accuracy & analysis  
+- 🤖 Tune and train a Random Forest with Optuna
+- 📈 Display held-out test metrics and tuning results
 - 🔮 Predict loan approval  
 - 💾 Save/load trained model  
 - 🎨 Clean UI using HTML & Bootstrap  
@@ -22,7 +22,7 @@ This project supports dataset upload, model training, analysis, and prediction.
 Project Root/
 │
 ├── manage.py
-├── requirement.txt
+├── requirements.txt
 ├── db.sqlite3
 ├── loan_approval_dataset.csv
 ├── .gitignore
@@ -136,11 +136,21 @@ http://127.0.0.1:8000/
 
 ## 📊 Machine Learning Details
 
-- **Algorithm:** RandomForestClassifier  
-- **Scaler:** StandardScaler  
+- **Algorithm:** Optuna-tuned RandomForestClassifier
+- **Tuning objective:** Best mean F1 across stratified cross-validation
+- **Tuning budget:** 30 trials per uploaded dataset
+- **Final evaluation:** Held-out 20% test split, separate from tuning
+- **Scaler:** StandardScaler, fitted inside each CV fold and on the training split
 - **Trained Model:** optimized_loan_model.pkl  
 - **Scaler File:** scaler.pkl  
 - **Result Cache:** last_model_results.pkl  
+
+The Analysis page reports test-set accuracy, recall, and F1 alongside the best
+cross-validation F1 and selected Random Forest parameters. Tuning runs as part
+of the existing upload workflow, so larger datasets may take longer to process.
+The Docker Gunicorn timeout is set to 180 seconds to accommodate the bundled
+dataset's 30-trial tuning run; substantially larger uploads may need background
+training in a future change.
 
 ---
 
