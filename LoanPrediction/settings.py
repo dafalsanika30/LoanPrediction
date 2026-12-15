@@ -127,7 +127,7 @@ STATIC_ROOT = '/app/staticfiles/'
 # MEDIA FILES FIXED
 # --------------------
 MEDIA_URL = '/media/'
-MEDIA_ROOT = '/app/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
 
 
 # Default primary key field type

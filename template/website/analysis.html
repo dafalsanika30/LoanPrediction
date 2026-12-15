@@ -59,6 +59,19 @@ Analysis - Loan Eligibility Analysis
             </div>
         </div>
 
+        {% if has_tuning_result %}
+            <div class="mt-4">
+                <h3 class="text-secondary">Optuna Tuning</h3>
+                <p><strong>Best cross-validation F1:</strong> {{ best_cv_f1|floatformat:2 }}%</p>
+                <p class="mb-1"><strong>Selected Random Forest parameters:</strong></p>
+                <ul>
+                    {% for name, value in best_params.items %}
+                        <li>{{ name }}: {{ value }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+        {% endif %}
+
         <!-- Confusion Matrix -->
         <!-- {% if confusion_matrix %}
             <div class="text-center mt-5">
@@ -85,7 +98,7 @@ Analysis - Loan Eligibility Analysis
                 <div class="spinner-border text-primary mb-3" role="status">
                     <span class="visually-hidden">Loading...</span>
                 </div>
-                <p>Please wait while we process your dataset and train the model.</p>
+                <p>Please wait while we tune and train the model. Larger datasets can take longer.</p>
             </div>
         </div>
     </div>
